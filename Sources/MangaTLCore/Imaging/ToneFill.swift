@@ -18,6 +18,8 @@ enum ToneFill {
     static let minRise: Float = 0.25
     /// Below this luma spread the area is flat, not a tone.
     static let minSpread: Float = 12
+    /// Largest `predictionError` for a lattice to be trusted.
+    static let maxPredictionError = 0.35
 
     /// Fills the masked pixels of `rect` (page pixels; `mask` rect-sized, row-major) into `patch`.
     /// Pixels inside `avoid` (other text being erased) are never used as samples. Returns false and
@@ -28,33 +30,16 @@ enum ToneFill {
         guard !r.isNull, r.width > 8, r.height > 8 else { return false }
         let area = Area(page: page, region: r, rect: rect, mask: mask, avoid: avoid)
         guard let vectors = lattice(area) else { return false }
-        let inks = area.inks()
-
         var directions = [vectors.0, -vectors.0]
         if let v2 = vectors.1 { directions += [v2, -v2, vectors.0 + v2, -(vectors.0 + v2), vectors.0 - v2, -(vectors.0 - v2)] }
+        guard predictionError(area, directions: directions) <= maxPredictionError else { return false }
+        let inks = area.inks()
+
         let w = Int(rect.width), x0 = Int(rect.minX), y0 = Int(rect.minY)
         var out: [(Int, (UInt8, UInt8, UInt8))] = []
         out.reserveCapacity(mask.count)
         for (i, erase) in mask.enumerated() where erase {
-            let p = SIMD2<Double>(Double(x0 + i % w), Double(y0 + i / w))
-            var sum = SIMD3<Double>(repeating: 0), weights = 0.0
-            for d in directions {
-                let length = (d * d).sum().squareRoot()
-                var k = 1
-                while Double(k) * length < Double(max(r.width, r.height)) {
-                    let q = p + d * Double(k)
-                    guard area.contains(q) else { break }
-                    if let sample = area.sample(q) {
-                        let weight = 1 / (Double(k) * length)
-                        sum += sample * weight
-                        weights += weight
-                        break
-                    }
-                    k += 1
-                }
-            }
-            guard weights > 0 else { return false }
-            var c = sum / weights
+            guard var c = predict(SIMD2(Double(x0 + i % w), Double(y0 + i / w)), area: area, directions: directions) else { return false }
             // Blending dots of neighbouring sizes leaves soft grey rims; on a two-colour (or duotone)
             // screen, snap back towards its two inks so dots keep their crisp edge.
             if let (dark, light) = inks {
@@ -70,6 +55,51 @@ enum ToneFill {
             patch.bytes[p] = c.0; patch.bytes[p + 1] = c.1; patch.bytes[p + 2] = c.2; patch.bytes[p + 3] = 255
         }
         return true
+    }
+
+    /// A pixel's colour from the nearest known pixels at the same lattice position in each
+    /// direction, weighted by distance; nil when no direction reaches one.
+    static func predict(_ p: SIMD2<Double>, area: Area, directions: [SIMD2<Double>]) -> SIMD3<Double>? {
+        var sum = SIMD3<Double>(repeating: 0), weights = 0.0
+        let reach = Double(max(area.width, area.height))
+        for d in directions {
+            let length = (d * d).sum().squareRoot()
+            var k = 1
+            while Double(k) * length < reach {
+                let q = p + d * Double(k)
+                guard area.contains(q) else { break }
+                if let sample = area.sample(q) {
+                    let weight = 1 / (Double(k) * length)
+                    sum += sample * weight
+                    weights += weight
+                    break
+                }
+                k += 1
+            }
+        }
+        return weights > 0 ? sum / weights : nil
+    }
+
+    /// How badly the lattice predicts known pixels of the surroundings from their lattice
+    /// neighbours, relative to their spread (0 = perfectly, ~1 = no better than their mean).
+    /// The autocorrelation also peaks on hatching, panel borders and gradients; copying along
+    /// such a "lattice" paints stripes, so only a lattice that reproduces the tone is used.
+    static func predictionError(_ area: Area, directions: [SIMD2<Double>]) -> Double {
+        let known = area.known.indices.filter { area.known[$0] }
+        guard known.count > 100 else { return .infinity }
+        let picked = Swift.stride(from: 0, to: known.count, by: max(1, known.count / 600)).map { known[$0] }
+        let mean = picked.reduce(0.0) { $0 + Double(area.luma[$1]) } / Double(picked.count)
+        var error = 0.0, spread = 0.0, n = 0
+        for i in picked {
+            let p = SIMD2(area.region.minX + Double(i % area.width), area.region.minY + Double(i / area.width))
+            guard let c = predict(p, area: area, directions: directions) else { continue }
+            let actual = Double(area.luma[i])
+            error += abs(0.299 * c.x + 0.587 * c.y + 0.114 * c.z - actual)
+            spread += abs(actual - mean)
+            n += 1
+        }
+        guard n >= 50, spread > 0 else { return .infinity }
+        return error / spread
     }
 
     /// The examined region: luma and which pixels are untouched (usable as samples).

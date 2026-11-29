@@ -420,6 +420,11 @@ struct PageCollectionView: NSViewRepresentable {
             add(targets.count > 1 ? "Translate \(label)" : "Translate Page") { [weak self] in
                 self?.project.translate(pages: Array(targets), redo: true)
             }
+            if targets.contains(where: project.isTranslated) {
+                add(targets.count > 1 ? "Translate \(label) From Scratch" : "Translate Page From Scratch") { [weak self] in
+                    self?.project.translate(pages: Array(targets), fromScratch: true)
+                }
+            }
             menu.addItem(.separator())
             add("Move \(label) to Start", enabled: targets.first != 0) { [weak self] in self?.project.move(fromOffsets: targets, toOffset: 0) }
             add("Move \(label) to End", enabled: targets.last != project.count - 1) { [weak self] in

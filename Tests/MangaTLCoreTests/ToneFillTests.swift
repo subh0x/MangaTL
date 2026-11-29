@@ -84,6 +84,96 @@ import Testing
             #expect(patch.opaqueBounds() == nil)
         }
     }
+
+    /// Hand-drawn hatching: parallel strokes at uneven spacing. Its autocorrelation can still peak,
+    /// but copying along that "lattice" paints stripes, so the fill must decline.
+    @Test func declinesIrregularHatching() {
+        var page = PixelBuffer(width: 260, height: 260, fill: 255)
+        var rng = SystemRandomNumberGenerator()
+        var x = 0.0
+        while x < 260 {
+            let width = Int.random(in: 1...3, using: &rng), start = Int(x)
+            for y in 0..<260 {
+                let wobble = Int((sin(Double(y) / Double.random(in: 18...40, using: &rng)) * 2).rounded())
+                for dx in 0..<width where (0..<260).contains(start + dx + wobble) {
+                    let i = (y * 260 + start + dx + wobble) * 4
+                    page.bytes[i] = 20; page.bytes[i + 1] = 20; page.bytes[i + 2] = 20
+                }
+            }
+            x += Double.random(in: 5...14, using: &rng)
+        }
+        var patch = PixelBuffer(width: 260, height: 260)
+        #expect(!ToneFill.fill(&patch, page: page, rect: CGRect(x: 100, y: 100, width: 60, height: 60),
+                               mask: [Bool](repeating: true, count: 3600)))
+    }
+}
+
+@Suite struct LetteringOverArtTests {
+    /// White lettering with a black outline straight on dark, noisy art: only the letters and their
+    /// outline are erased, so the art around them stays for the inpainter to work from.
+    @Test func erasesOnlyTheLettering() throws {
+        var page = PixelBuffer(width: 240, height: 240)
+        var rng = SystemRandomNumberGenerator()
+        for i in 0..<240 * 240 { let v = UInt8.random(in: 30...110, using: &rng); page.bytes[i * 4] = v; page.bytes[i * 4 + 1] = v; page.bytes[i * 4 + 2] = v; page.bytes[i * 4 + 3] = 255 }
+        // Three vertical "columns" of glyph strokes inside the box (80…160).
+        for column in [95, 120, 145] {
+            for y in 90..<150 {
+                for x in column - 4...column + 4 {
+                    let outline = abs(x - column) > 2
+                    let v: UInt8 = outline ? 0 : 255
+                    let i = (y * 240 + x) * 4
+                    page.bytes[i] = v; page.bytes[i + 1] = v; page.bytes[i + 2] = v
+                }
+            }
+        }
+        let rect = CGRect(x: 80, y: 80, width: 80, height: 80)
+        let job = Inpainter.job(page: page, region: rect, grow: 0)
+        #expect(job.flatColor == nil)
+        let w = Int(job.rect.width)
+        func masked(_ x: Int, _ y: Int) -> Bool { job.mask[(y - Int(job.rect.minY)) * w + x - Int(job.rect.minX)] }
+        #expect(masked(120, 120) && masked(124, 120), "the letter and its outline")
+        #expect(!masked(84, 84) && !masked(107, 120), "art beside the letters")
+        #expect(job.mask.filter { $0 }.count < job.mask.count / 2)
+    }
+}
+
+@Suite struct DarkBackgroundTests {
+    @Test func darkBlocksUseTheLighterColour() {
+        var settings = ProjectSettings()
+        settings.style.color = .black
+        settings.style.strokeColor = .white
+        var block = TextBlock(textRect: .zero, layoutRect: .zero, shape: .ellipse, sourceText: "", translation: "x")
+        #expect(settings.resolvedStyle(for: block).color == .black)
+        block.onDark = true
+        #expect(settings.resolvedStyle(for: block).color == .white && settings.resolvedStyle(for: block).strokeColor == .black)
+        block.role = .narration
+        #expect(settings.resolvedStyle(for: block).color == .white, "role presets follow too")
+    }
+
+    @Test func togglingAnEditedBoxSwapsItsOwnColours() {
+        var block = TextBlock(textRect: .zero, layoutRect: .zero, shape: .ellipse, sourceText: "", translation: "x")
+        var own = TextStyle()
+        own.color = RGBA(0.1, 0.1, 0.1)
+        own.strokeColor = RGBA(1, 0.9, 0.2)
+        block.style = own
+        block.setOnDark(true)
+        #expect(block.style?.color == RGBA(1, 0.9, 0.2))
+        block.setOnDark(true)
+        #expect(block.style?.color == RGBA(1, 0.9, 0.2), "already light: unchanged")
+        block.setOnDark(false)
+        #expect(block.style?.color == RGBA(0.1, 0.1, 0.1) && block.onDark == nil)
+    }
+
+    @Test func blackBalloonIsDark() {
+        var page = PixelBuffer(width: 100, height: 100, fill: 255)
+        for y in 20..<80 { for x in 20..<80 { let i = (y * 100 + x) * 4; page.bytes[i] = 10; page.bytes[i + 1] = 10; page.bytes[i + 2] = 10 } }
+        let rect = CGRect(x: 30, y: 30, width: 40, height: 40)
+        // The white lettering was erased with the balloon's own black.
+        var patch = PixelBuffer(width: 100, height: 100)
+        for y in 40..<60 { for x in 35..<65 { let i = (y * 100 + x) * 4; patch.bytes[i] = 10; patch.bytes[i + 1] = 10; patch.bytes[i + 2] = 10; patch.bytes[i + 3] = 255 } }
+        #expect(PagePipeline.isDark(behind: rect, page: page, patch: patch))
+        #expect(!PagePipeline.isDark(behind: CGRect(x: 0, y: 0, width: 18, height: 18), page: page, patch: patch))
+    }
 }
 
 @Suite struct BalloonEraseTests {

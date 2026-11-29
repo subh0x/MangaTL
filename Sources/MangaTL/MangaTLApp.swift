@@ -88,6 +88,7 @@ struct ContentView: View {
                 WindowCommandCenter.shared.actions = project == nil ? nil : WindowActions(
                     export: { openExport() },
                     translatePage: { project?.translatePage(editor?.index ?? position.page, saving: editor) },
+                    translatePageFromScratch: { project?.translatePage(editor?.index ?? position.page, saving: editor, fromScratch: true) },
                     translateAll: { if let project { project.translate(pages: Array(0..<project.count)) } },
                     stop: {
                         project?.cancel()
@@ -462,6 +463,8 @@ struct ContentView: View {
 struct WindowActions {
     let export: () -> Void
     let translatePage: () -> Void
+    /// Detects, reads and cleans up the page again too (⌘T keeps a translated page's clean-up).
+    let translatePageFromScratch: () -> Void
     let translateAll: () -> Void
     let stop: () -> Void
     let editPage: () -> Void
@@ -489,6 +492,7 @@ struct WindowActions {
         ("e", [.command], { $0.editPage() }),
         ("e", [.command, .shift], { $0.export() }),
         ("t", [.command], { $0.translatePage() }),
+        ("t", [.command, .option], { $0.translatePageFromScratch() }),
         ("t", [.command, .shift], { $0.translateAll() }),
         (".", [.command], { $0.stop() }),
         ("0", [.command], { $0.zoomToFit() }),
@@ -545,6 +549,8 @@ struct TranslateCommands: Commands {
         CommandMenu("Translate") {
             Button("Translate This Page") { WindowCommandCenter.shared.actions?.translatePage() }
                 .keyboardShortcut("t")
+            Button("Translate This Page From Scratch") { WindowCommandCenter.shared.actions?.translatePageFromScratch() }
+                .keyboardShortcut("t", modifiers: [.command, .option])
             Button("Translate All Untranslated Pages") { WindowCommandCenter.shared.actions?.translateAll() }
                 .keyboardShortcut("t", modifiers: [.command, .shift])
             Divider()

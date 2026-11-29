@@ -213,7 +213,7 @@ enum SmokeRun {
 
         var peak = 0.0
         view.showReader()
-        project.translate(pages: [0, 1], redo: true)
+        project.translate(pages: [0, 1], fromScratch: true)
         await waitForTranslation(project, peak: &peak)
         log("translated \(project.translatedCount) pages, peak \(Int(peak)) MB, problems \(project.problems.isEmpty ? "none" : project.problems.map(\.message).joined(separator: "; "))")
         logToolbar("reader")
@@ -280,7 +280,7 @@ enum SmokeRun {
         // Auto names a language only for pages it has identified.
         project.settings.autoLanguage = true
         let languageBefore = project.detectedLanguage(ofPage: 1)
-        project.translate(pages: [1], redo: true)
+        project.translate(pages: [1], fromScratch: true)
         await waitForTranslation(project, peak: &peak)
         log("auto: page 2 language before \(languageBefore?.rawValue ?? "none"), after \(project.detectedLanguage(ofPage: 1)?.rawValue ?? "none"), page 3 \(project.detectedLanguage(ofPage: 2)?.rawValue ?? "none")")
         project.settings.autoLanguage = nil
@@ -498,7 +498,7 @@ enum SmokeRun {
         // Translate again from inside the editor: user layers must survive, editor reloads.
         if editor.dirty { editor.save() }
         let userLayers = editor.doc.layers.filter { $0.kind == nil }.map(\.id)
-        project.translate(pages: [editor.index], redo: true)
+        project.translate(pages: [editor.index], fromScratch: true)
         await waitForTranslation(project, peak: &peak)
         try? await Task.sleep(for: .milliseconds(500))
         if let reloaded = view.currentEditor {

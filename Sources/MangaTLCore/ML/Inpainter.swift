@@ -106,9 +106,39 @@ enum Inpainter {
             }
             if flat != nil { for i in mask.indices where !inside[i] { mask[i] = false } }
         }
-        // Over artwork the thresholded mask misses anti-aliased edges and outlines; erase the box.
-        if flat == nil { mask = [Bool](repeating: true, count: mask.count) }
+        // Over artwork, erase just the lettering and its outline so the art between the letters
+        // stays; when the lettering can't be told apart, erase the whole box.
+        if flat == nil { mask = lettering(page, rect: rect) ?? [Bool](repeating: true, count: mask.count) }
         return Job(rect: rect, mask: mask, flatColor: flat)
+    }
+
+    /// Lettering printed straight on artwork is white with a dark outline, or black with a white
+    /// one. Its colour is the extreme the box holds clearly more of than its surroundings; those
+    /// pixels, grown to cover the outline, are the mask. Nil when neither extreme stands out.
+    static func lettering(_ page: PixelBuffer, rect: CGRect) -> [Bool]? {
+        let bounds = CGRect(x: 0, y: 0, width: page.width, height: page.height)
+        let window = rect.insetBy(dx: -16, dy: -16).integral.intersection(bounds)
+        let luma = page.cropped(to: window).luma()
+        let w = Int(window.width), ox = Int(rect.minX - window.minX), oy = Int(rect.minY - window.minY)
+        let rw = Int(rect.width), rh = Int(rect.height)
+        func inBox(_ i: Int) -> Bool { let x = i % w - ox, y = i / w - oy; return x >= 0 && y >= 0 && x < rw && y < rh }
+        func excess(_ ink: (UInt8) -> Bool) -> Double {
+            var box = 0, boxInk = 0, ring = 0, ringInk = 0
+            for i in luma.indices {
+                if inBox(i) { box += 1; if ink(luma[i]) { boxInk += 1 } } else { ring += 1; if ink(luma[i]) { ringInk += 1 } }
+            }
+            guard box > 0, ring > 0 else { return 0 }
+            return Double(boxInk) / Double(box) - Double(ringInk) / Double(ring)
+        }
+        let white = { (l: UInt8) in l >= 225 }, black = { (l: UInt8) in l <= 35 }
+        let (whiteExcess, blackExcess) = (excess(white), excess(black))
+        guard max(whiteExcess, blackExcess) >= 0.04 else { return nil }
+        let ink = whiteExcess >= blackExcess ? white : black
+        var mask = [Bool](repeating: false, count: rw * rh)
+        for y in 0..<rh { for x in 0..<rw { mask[y * rw + x] = ink(luma[(y + oy) * w + x + ox]) } }
+        // The outline is a few pixels wide at working resolution; scale with the page.
+        let radius = max(3, Int((Double(min(page.width, page.height)) / 250).rounded()))
+        return dilate(mask, width: rw, height: rh, radius: radius)
     }
 
     /// Pixels of `rect` inside the balloon holding the text: the balloon-coloured region with the
@@ -225,9 +255,16 @@ enum Inpainter {
             "mask": try OnnxModel.tensor(mask, shape: [1, 1, h, w]),
         ], outputs: ["inpainted"])
         let result = try OnnxModel.floats(out["inpainted"]!)
+        // AOT invents faint colour; a black-and-white page gets its output back in grey.
+        let gray = (0..<plane).allSatisfy { i in
+            mask[i] == 1 || max(crop.bytes[i * 4], crop.bytes[i * 4 + 1], crop.bytes[i * 4 + 2])
+                - min(crop.bytes[i * 4], crop.bytes[i * 4 + 1], crop.bytes[i * 4 + 2]) <= 12
+        }
         for i in 0..<plane where mask[i] == 1 {
             let p = ((wy + i / w) * patch.width + wx + i % w) * 4
-            for c in 0..<3 { patch.bytes[p + c] = UInt8(max(0, min(255, (result[c * plane + i] + 1) * 127.5))) }
+            var rgb = (0..<3).map { c in max(0, min(255, (result[c * plane + i] + 1) * 127.5)) }
+            if gray { rgb = Array(repeating: 0.299 * rgb[0] + 0.587 * rgb[1] + 0.114 * rgb[2], count: 3) }
+            for c in 0..<3 { patch.bytes[p + c] = UInt8(rgb[c]) }
             patch.bytes[p + 3] = 255
         }
     }

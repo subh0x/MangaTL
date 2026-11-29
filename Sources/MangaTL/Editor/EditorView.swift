@@ -259,6 +259,26 @@ private struct LayersPanel: View {
 }
 
 /// Text and style controls for the selected text boxes (one or several).
+/// Translates the selected boxes with the project's model; the menu picks another one for them.
+private struct TranslateButton: View {
+    let title: String
+    let model: EditorModel
+
+    var body: some View {
+        Menu(title) {
+            ForEach(TranslationEngine.allCases) { engine in
+                Button(Translator.unavailableReason(engine).map { "\(engine.displayName) — \($0)" } ?? engine.displayName) {
+                    model.retranslateSelected(using: engine)
+                }
+            }
+        } primaryAction: {
+            model.retranslateSelected()
+        }
+        .fixedSize()
+        .tip("Translate with the project's model (\(model.project.settings.engine.displayName)), or pick another for this text")
+    }
+}
+
 struct Inspector: View {
     @Bindable var model: EditorModel
     @State private var importingFont = false
@@ -273,7 +293,7 @@ struct Inspector: View {
                         TextEditor(text: blockBinding(\.sourceText, "Edit Original", first)).frame(minHeight: 44).font(.body)
                         HStack {
                             Button("Read Again") { model.rereadSelected() }.tip("Run OCR again on the original lettering")
-                            Button("Translate") { model.retranslateSelected() }.disabled(first.sourceText.isEmpty)
+                            TranslateButton(title: "Translate", model: model).disabled(first.sourceText.isEmpty)
                         }
                     }
                     Section("Translation") {
@@ -283,7 +303,7 @@ struct Inspector: View {
                     Section {
                         Text("\(blocks.count) text boxes selected").font(.headline)
                         Text("Style changes apply to all of them.").foregroundStyle(.secondary)
-                        Button("Translate Again") { model.retranslateSelected() }
+                        TranslateButton(title: "Translate Again", model: model)
                     }
                 }
                 Section("Role") {
@@ -335,6 +355,10 @@ struct Inspector: View {
                     LabeledContent("Outline width") {
                         Slider(value: styleBinding(\.strokeWidth, "Outline Width", first), in: 0...12)
                     }
+                    Toggle("Light text on dark background", isOn: Binding(
+                        get: { current(first).onDark == true },
+                        set: { dark in model.updateSelected("Text Colour") { $0.setOnDark(dark) } }))
+                        .tip("Letters in the lighter colour, for black or dark balloons")
                 }
                 Section("Box") {
                     Picker("Shape", selection: blockBinding(\.shape, "Shape", first)) {

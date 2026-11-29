@@ -54,7 +54,9 @@ struct PipelineTests {
         let source = try ProjectSource(folder: folder)
         let store = source.store
         let key = source.pageKey(at: 0)
-        let settings = ProjectSettings(language: language)
+        var settings = ProjectSettings(language: language)
+        // The stages' own budget; the manga model's is checked in MangaTranslatorTests.
+        settings.translator = .appleTranslation
 
         let baseline = MemoryFootprint.megabytes()
         let start = Date()

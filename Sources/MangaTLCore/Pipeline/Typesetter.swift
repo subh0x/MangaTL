@@ -4,8 +4,9 @@ import Foundation
 
 /// Letters a translation into its balloon the way scanlation typesetters do by hand:
 /// the text block forms a "diamond" (short lines at the top and bottom, the longest in the
-/// middle, following the balloon's curve), lines break between words, hyphenation is a last
-/// resort, and the largest size that fits is chosen.
+/// middle, following the balloon's curve), lines break between words and hyphenation is a last
+/// resort. The size is the largest that fits, up to a page-wide limit: below it, the text is set
+/// in the smallest scaled-down copy of the balloon's shape, so it sits centred with even margins.
 public enum Typesetter {
     public static let minFontSize: CGFloat = 6
 
@@ -47,16 +48,19 @@ public enum Typesetter {
         return cache
     }()
 
-    /// `rect` is the block's frame in a bottom-left-origin space (Core Text's).
-    public static func layout(_ text: String, in rect: CGRect, shape: BlockShape, style: TextStyle, scale: CGFloat) -> Layout? {
-        let key = "\(text)|\(rect)|\(shape)|\(scale)|\(style.hashValue)" as NSString
+    /// `rect` is the block's frame in a bottom-left-origin space (Core Text's). `limit` caps the
+    /// auto-fitted size (same units as `rect`), so every balloon on a page shares one size.
+    public static func layout(_ text: String, in rect: CGRect, shape: BlockShape, style: TextStyle, scale: CGFloat,
+                              limit: CGFloat? = nil) -> Layout? {
+        let key = "\(text)|\(rect)|\(shape)|\(scale)|\(limit ?? 0)|\(style.hashValue)" as NSString
         if let hit = cache.object(forKey: key) { return hit.layout }
-        let result = computeLayout(text, in: rect, shape: shape, style: style, scale: scale)
+        let result = computeLayout(text, in: rect, shape: shape, style: style, scale: scale, limit: limit)
         cache.setObject(CachedLayout(result), forKey: key)
         return result
     }
 
-    private static func computeLayout(_ text: String, in rect: CGRect, shape: BlockShape, style: TextStyle, scale: CGFloat) -> Layout? {
+    private static func computeLayout(_ text: String, in rect: CGRect, shape: BlockShape, style: TextStyle, scale: CGFloat,
+                                      limit: CGFloat?) -> Layout? {
         let content = (style.uppercase ? text.uppercased() : text).trimmingCharacters(in: .whitespacesAndNewlines)
         guard !content.isEmpty, rect.width > 4, rect.height > 4 else { return nil }
         // Work in unscaled glyph space: a 1.3× tall shout has 1/1.3 of the height to fill.
@@ -77,15 +81,33 @@ public enum Typesetter {
             ? search(content, style: style, geometry: geometry, allowHyphens: true) : nil
         var chosen = plain
         if let h = hyphenated, plain == nil || h.fontSize > plain!.fontSize * 1.35 { chosen = h }
-        guard var layout = chosen else {
+        guard let fitted = chosen else {
             return fallback(content, size: minFontSize, style: style, geometry: geometry)
         }
-        // Whispers etc. sit smaller than the largest size that fits.
-        if style.sizeFactor != 1, let scaled = arrange(content, size: max(minFontSize, layout.fontSize * CGFloat(style.sizeFactor)),
-                                                        style: style, geometry: geometry, allowHyphens: layout.hyphenated) {
-            layout = scaled
+        // The page's size (or the balloon's, if smaller); whispers etc. sit smaller still.
+        let target = max(minFontSize, min(fitted.fontSize, limit ?? .infinity) * CGFloat(style.sizeFactor))
+        guard target < fitted.fontSize * 0.995 else { return fitted }
+        return compact(content, size: target, style: style, geometry: geometry) ?? fitted
+    }
+
+    /// Text at `size` in the smallest concentric copy of the shape that holds it: plain word breaks
+    /// if they fit the full shape at all, otherwise hyphenated.
+    private static func compact(_ text: String, size: CGFloat, style: TextStyle, geometry: Geometry) -> Layout? {
+        for allowHyphens in [false, true] {
+            guard var best = arrange(text, size: size, style: style, geometry: geometry, allowHyphens: allowHyphens) else { continue }
+            var lo: CGFloat = 0.2, hi: CGFloat = 1
+            for _ in 0..<8 {
+                let mid = (lo + hi) / 2
+                if let candidate = arrange(text, size: size, style: style, geometry: geometry.scaled(mid), allowHyphens: allowHyphens) {
+                    best = candidate
+                    hi = mid
+                } else {
+                    lo = mid
+                }
+            }
+            return best
         }
-        return layout
+        return nil
     }
 
     private static func search(_ text: String, style: TextStyle, geometry: Geometry, allowHyphens: Bool) -> Layout? {
@@ -109,6 +131,13 @@ public enum Typesetter {
         var box: CGRect
         var shape: BlockShape
         var alignment: TextAlignment
+
+        /// The same shape shrunk by `factor` about its centre.
+        func scaled(_ factor: CGFloat) -> Geometry {
+            let size = CGSize(width: box.width * factor, height: box.height * factor)
+            return Geometry(box: CGRect(x: box.midX - size.width / 2, y: box.midY - size.height / 2, width: size.width, height: size.height),
+                            shape: shape, alignment: alignment)
+        }
 
         /// Width available to a band of text between `y0` and `y1` (bottom-left space).
         func width(from y0: CGFloat, to y1: CGFloat) -> CGFloat {

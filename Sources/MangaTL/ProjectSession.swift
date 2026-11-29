@@ -53,6 +53,7 @@ final class ProjectSession {
         pages = source.pages
         settings = source.settings
         if settings.style.fontName == TextStyle.previousDefaultFontName { settings.style.fontName = TextStyle.defaultFontName }
+        if settings.style.lineHeight == TextStyle.previousDefaultLineHeight { settings.style.lineHeight = TextStyle().lineHeight }
         source.store.registerFonts()
         cache.setEdits(store: source.store, settings: settings)
         translatedIDs = Set(pages.lazy.map(\.id).filter(source.store.hasPage))
@@ -68,18 +69,26 @@ final class ProjectSession {
 
     // MARK: Translation
 
-    func translate(pages indices: [Int], redo: Bool = false) {
+    /// With `redo`, translated pages are included: their text is translated again with the current
+    /// model, keeping the clean-up and edits. `fromScratch` detects, reads and cleans them up again too.
+    func translate(pages indices: [Int], redo: Bool = false, fromScratch: Bool = false) {
         // Work by page id: the order may change while the queue runs.
-        translate(keys: indices.filter { $0 < pages.count && (redo || !isTranslated($0)) }.map { pages[$0].id })
+        translate(keys: indices.filter { $0 < pages.count && (redo || fromScratch || !isTranslated($0)) }.map { pages[$0].id },
+                  fromScratch: fromScratch)
     }
 
-    /// Translates one page again; an open editor saves its edits first (its own layers are kept).
-    func translatePage(_ index: Int, saving editor: EditorModel?) {
+    /// ⌘T. A translated page open in the editor is translated there (one undo step); otherwise the
+    /// editor saves its edits first (its own layers are kept).
+    func translatePage(_ index: Int, saving editor: EditorModel?, fromScratch: Bool = false) {
+        if !fromScratch, let editor, editor.index == index, editor.hasSourceText {
+            editor.retranslate()
+            return
+        }
         if let editor, editor.dirty { editor.save() }
-        translate(pages: [index], redo: true)
+        translate(pages: [index], redo: true, fromScratch: fromScratch)
     }
 
-    private func translate(keys todo: [String]) {
+    private func translate(keys todo: [String], fromScratch: Bool = false) {
         cancel()
         guard !todo.isEmpty else { return }
         resolve(Self.translateStopped)
@@ -87,14 +96,20 @@ final class ProjectSession {
         startWork { id in
             for (n, key) in todo.enumerated() {
                 guard let index = self.pages.firstIndex(where: { $0.id == key }) else { continue }
-                self.progress = (n, todo.count, index, PagePipeline.Stage.detecting.rawValue)
+                let textOnly = !fromScratch && self.isTranslated(index)
+                self.progress = (n, todo.count, index, (textOnly ? PagePipeline.Stage.translating : .detecting).rawValue)
                 do {
-                    let doc = try await PagePipeline.shared.process(source, index: index, settings: settings, store: store) { stage in
-                        Task { @MainActor in
-                            if self.workerID == id, let p = self.progress, p.page == index { self.progress = (p.done, p.total, index, stage.rawValue) }
+                    let doc: PageDoc
+                    if textOnly, let retranslated = try await PagePipeline.shared.retranslate(key, settings: settings, store: store) {
+                        doc = retranslated
+                    } else {
+                        doc = try await PagePipeline.shared.process(source, index: index, settings: settings, store: store) { stage in
+                            Task { @MainActor in
+                                if self.workerID == id, let p = self.progress, p.page == index { self.progress = (p.done, p.total, index, stage.rawValue) }
+                            }
+                        } detected: { language in
+                            Task { @MainActor in if self.workerID == id { self.adoptDetectedLanguage(language) } }
                         }
-                    } detected: { language in
-                        Task { @MainActor in if self.workerID == id { self.adoptDetectedLanguage(language) } }
                     }
                     // Cancelled while the last stage finished: the page wasn't saved; don't mark it.
                     if Task.isCancelled { break }
@@ -103,7 +118,7 @@ final class ProjectSession {
                     self.resolve("Translate", page: key)
                     if doc.blocks.isEmpty {
                         self.report("Translate", page: key, "No text was found on this page. Use the Lasso tool in the editor to mark text the app missed.",
-                                    severity: .warning) { [weak self] in self?.translate(keys: [key]) }
+                                    severity: .warning) { [weak self] in self?.translate(keys: [key], fromScratch: true) }
                     }
                 } catch is CancellationError {
                     break

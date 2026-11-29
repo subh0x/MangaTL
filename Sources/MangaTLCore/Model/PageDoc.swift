@@ -24,6 +24,35 @@ public enum SourceLanguage: String, Codable, CaseIterable, Sendable, Identifiabl
     public var defaultRightToLeft: Bool { self == .japanese || self == .chineseTraditional }
 }
 
+/// The model that translates a project's text.
+public enum TranslationEngine: String, Codable, CaseIterable, Sendable, Identifiable {
+    /// Apple's Translation framework: every source language, one line at a time.
+    case appleTranslation
+    /// FumetoTranslate, trained on manga pages: Japanese only, reads the whole page for context.
+    case mangaModel
+    /// Apple Intelligence's on-device language model: every source language, reads the whole page.
+    case appleIntelligence
+
+    public var id: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .appleTranslation: "Apple Translation"
+        case .mangaModel: "Manga Model (Japanese)"
+        case .appleIntelligence: "Apple Intelligence"
+        }
+    }
+
+    /// For projects that haven't chosen one: the manga model when it is installed.
+    public static var preferred: TranslationEngine { ModelStore.hasMangaTranslator ? .mangaModel : .appleTranslation }
+
+    /// Whether it translates each line with the rest of the page in view.
+    public var readsWholePage: Bool { self != .appleTranslation }
+
+    /// Languages an engine can't read are translated with Apple Translation instead.
+    public func supports(_ language: SourceLanguage) -> Bool { self != .mangaModel || language == .japanese }
+}
+
 /// Per-book settings, stored as `project.json` next to the page docs.
 public struct ProjectSettings: Codable, Equatable, Sendable {
     public var language: SourceLanguage
@@ -31,6 +60,8 @@ public struct ProjectSettings: Codable, Equatable, Sendable {
     /// the last one found (so the editor and the next pages use it).
     public var autoLanguage: Bool?
     public var rightToLeft: Bool
+    /// The translation model the user chose; nil is `TranslationEngine.preferred`.
+    public var translator: TranslationEngine?
     /// The project's base lettering style (dialogue).
     public var style: TextStyle
     /// Per-role overrides of `TextRole.preset`; nil/missing roles use the preset.
@@ -42,6 +73,8 @@ public struct ProjectSettings: Codable, Equatable, Sendable {
         style = TextStyle()
     }
 
+    public var engine: TranslationEngine { translator ?? .preferred }
+
     /// The style a role uses unless a block overrides it.
     public func style(for role: TextRole) -> TextStyle {
         roleStyles?[role] ?? role.preset(from: style)
@@ -49,7 +82,10 @@ public struct ProjectSettings: Codable, Equatable, Sendable {
 
     /// Block style → role preset → project style.
     public func resolvedStyle(for block: TextBlock) -> TextStyle {
-        block.style ?? style(for: block.role ?? .dialogue)
+        if let own = block.style { return own }
+        var style = style(for: block.role ?? .dialogue)
+        if block.onDark == true { style.orient(light: true) }
+        return style
     }
 }
 
@@ -89,6 +125,7 @@ public enum TextRole: String, Codable, CaseIterable, Identifiable, Sendable, Cod
             style.padding = 0.06
             style.strokeWidth = max(style.strokeWidth, 3)
         case .sfx:
+            style.maxSize = base.maxSize * 2.5   // sound effects are lettered large over the art
             style.bold = true
             style.italic = true
             style.strokeWidth = max(style.strokeWidth, 3)
@@ -129,6 +166,8 @@ public struct TextStyle: Codable, Equatable, Hashable, Sendable {
     public static let defaultFontName = "CCWildWordsRoman"
     /// The default before CC Wild Words; projects still on it are moved to the new default.
     public static let previousDefaultFontName = "Helvetica-Bold"
+    /// The line height before it matched published lettering; projects still on it are moved up.
+    public static let previousDefaultLineHeight = 1.05
 
     /// PostScript name of an installed or project-registered font.
     public var fontName: String = TextStyle.defaultFontName
@@ -139,12 +178,18 @@ public struct TextStyle: Codable, Equatable, Hashable, Sendable {
     public var fontSize: Double?
     /// Multiplies the auto-fitted size (e.g. 0.85 for whispers).
     public var sizeFactor: Double = 1
+    /// Largest auto-fitted size, as a fraction of the page's height. Published lettering uses one
+    /// size across a page (≈1.1% of its height: 17 px capitals on a 1920 px page) rather than filling
+    /// each balloon, so roomy balloons get the same size with more space around it.
+    public var maxSize: Double = 0.0115
     public var color: RGBA = .black
     public var strokeColor: RGBA = .white
     /// Outline width in page pixels, drawn outside the glyphs (0 = none).
     public var strokeWidth: Double = 0
     public var alignment: TextAlignment = .center
-    public var lineHeight: Double = 1.05
+    /// Baseline distance as a multiple of the font's height; published lettering leaves about half
+    /// a capital's height between lines.
+    public var lineHeight: Double = 1.3
     public var uppercase = false
     /// Glyph scale: 0.9 narrows a wide line, 1.3 makes a shout taller.
     public var horizontalScale: Double = 1
@@ -163,6 +208,7 @@ public struct TextStyle: Codable, Equatable, Hashable, Sendable {
         italic = try c.decodeIfPresent(Bool.self, forKey: .italic) ?? d.italic
         fontSize = try c.decodeIfPresent(Double.self, forKey: .fontSize)
         sizeFactor = try c.decodeIfPresent(Double.self, forKey: .sizeFactor) ?? d.sizeFactor
+        maxSize = try c.decodeIfPresent(Double.self, forKey: .maxSize) ?? d.maxSize
         color = try c.decodeIfPresent(RGBA.self, forKey: .color) ?? d.color
         strokeColor = try c.decodeIfPresent(RGBA.self, forKey: .strokeColor) ?? d.strokeColor
         strokeWidth = try c.decodeIfPresent(Double.self, forKey: .strokeWidth) ?? d.strokeWidth
@@ -172,6 +218,14 @@ public struct TextStyle: Codable, Equatable, Hashable, Sendable {
         horizontalScale = try c.decodeIfPresent(Double.self, forKey: .horizontalScale) ?? d.horizontalScale
         verticalScale = try c.decodeIfPresent(Double.self, forKey: .verticalScale) ?? d.verticalScale
         padding = try c.decodeIfPresent(Double.self, forKey: .padding) ?? d.padding
+    }
+}
+
+extension TextStyle {
+    /// Swaps text and outline colours if needed so the text is the lighter (`light`) or darker one.
+    mutating func orient(light: Bool) {
+        func luma(_ c: RGBA) -> Double { 0.299 * c.r + 0.587 * c.g + 0.114 * c.b }
+        if (luma(color) < luma(strokeColor)) == light { swap(&color, &strokeColor) }
     }
 }
 
@@ -195,6 +249,15 @@ public struct TextBlock: Codable, Equatable, Identifiable, Sendable {
     /// Degrees, clockwise.
     public var rotation: Double = 0
     public var hidden = false
+    /// The lettering sits on a dark background (a black balloon, dark art): it is drawn in the
+    /// lighter of its style's text and outline colours.
+    public var onDark: Bool?
+
+    /// Sets `onDark`; a block with its own style has that style's colours swapped to match.
+    public mutating func setOnDark(_ dark: Bool) {
+        onDark = dark ? true : nil
+        style?.orient(light: dark)
+    }
 
     public init(textRect: CGRect, layoutRect: CGRect, shape: BlockShape, sourceText: String, translation: String = "") {
         self.textRect = textRect

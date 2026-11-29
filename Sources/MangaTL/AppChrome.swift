@@ -75,16 +75,34 @@ struct TranslateMenu: View {
         Menu {
             Button("Translate This Page") { translateCurrentPage() }
                 .keyboardShortcut("t")
+            Button("Translate This Page From Scratch") { translateCurrentPage(fromScratch: true) }
+                .keyboardShortcut("t", modifiers: [.command, .option])
             Button("Translate All Untranslated Pages") { project.translate(pages: Array(0..<project.count)) }
                 .keyboardShortcut("t", modifiers: [.command, .shift])
             if let editor {
                 Divider()
                 Button("Translate Selected Text Again") { editor.retranslateSelected() }
                     .disabled(editor.selectedBlocks.isEmpty)
+                Menu("Translate Selected Text With") {
+                    ForEach(TranslationEngine.allCases) { engine in
+                        Button(engine.displayName) { editor.retranslateSelected(using: engine) }
+                    }
+                }
+                .disabled(editor.selectedBlocks.isEmpty)
                 Button("Read Selected Text Again") { editor.rereadSelected() }
                     .disabled(editor.selectedBlock == nil)
             }
             Divider()
+            // Until one is chosen (nil), the manga model when installed, else Apple Translation.
+            Picker("Translation Model", selection: Binding(
+                get: { project.settings.engine },
+                set: { project.settings.translator = $0 }
+            )) {
+                ForEach(TranslationEngine.allCases) { engine in
+                    Text(Translator.unavailableReason(engine).map { "\(engine.displayName) — \($0)" } ?? engine.displayName)
+                        .tag(engine)
+                }
+            }
             Button("Typesetting Presets…") { onShow(.presets) }
             Divider()
             Button("Revert This Page to Original") { project.revert(page: editor?.index ?? position.page) }
@@ -103,11 +121,11 @@ struct TranslateMenu: View {
         } label: {
             Label("Translate", systemImage: "translate")
         }
-        .tip("Detect, read, translate and letter pages on this Mac (⌘T: this page)")
+        .tip("Detect, read, translate and letter pages on this Mac (⌘T: this page; a translated page keeps its clean-up)")
     }
 
-    private func translateCurrentPage() {
-        project.translatePage(editor?.index ?? position.page, saving: editor)
+    private func translateCurrentPage(fromScratch: Bool = false) {
+        project.translatePage(editor?.index ?? position.page, saving: editor, fromScratch: fromScratch)
     }
 }
 

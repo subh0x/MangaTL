@@ -27,6 +27,11 @@ and the project uses [Semantic Versioning](https://semver.org/).
   - **Package:** a folder with a name pattern, a CBZ or a PDF.
   - The last choices are remembered per project.
 - **Stop a translation from the status bar:** a ✕ next to the progress (also ⌘. and Translate › Stop Translating) stops page translation or export. The same ✕ stops editor work (translate, read again, lasso, heal). The status bar shows "Stopping…" while the current step finishes. Its result is discarded, so a stopped page is left as it was, and a new translation can start straight away.
+- **Translation models** (Translate › Translation Model): Apple Translation, Apple Intelligence (reads the whole page in one request), or the optional **Manga Model (Japanese)**, fumetodev's FumetoTranslate trained on manga pages, which translates each line with the rest of the page as context (`tools/export_models.py --with-manga-translator`, ~450 MB). Languages a model can't read use Apple Translation.
+- **A different model for selected text** in the editor: the inspector's Translate button has a menu of models, also under Translate › Translate Selected Text With. Models that read the whole page still see the other boxes, but only the selected ones change.
+- **Light text on dark balloons:** when a page is translated or a box is added with the lasso, text on a dark background (black or deeply coloured balloons, dark art) is lettered in its lighter colour. Toggle it per box in the inspector's Colour section with "Light text on dark background".
+- **⌘T on a translated page only translates the text again**, with the selected model: the clean-up, box positions, styles and layers are kept (in the editor it is one undo step). **Translate This Page From Scratch** (⌥⌘T, also in the grid's menu) detects, reads and cleans up the page again.
+- **The Manga Model (Japanese) is the default** translation model when it is installed; projects that chose a model keep it.
 - **Thumbnails show your work:** in the page sidebar and the grid, translated or edited pages show their English lettering and visible retouch layers. Thumbnails update as soon as a page is saved, translated or restyled.
 - **Arrow keys move between pages:** in the editor, ← → (and ↑ ↓) go to the previous or next page and save as you go. In the reader, ← → jump a page while ↑ ↓ still scroll. Arrows stay in a text field while you type.
 - **Auto source language:** choose Auto in the language menu to identify each page's language from the script and words of most of its text when it is translated, then read and translate it in that language. The menu shows just "Auto" until the page you're on has been translated, then names the language found for that page (for example "Auto · Japanese"). The language is saved with the page, and the editor uses it.
@@ -38,6 +43,7 @@ and the project uses [Semantic Versioning](https://semver.org/).
 - **Editor brush colour:** in the toolbar it is now a small swatch that opens a popover with the colour picker, hex field and recent colours.
 
 ### Fixed
+- **Clean-up over screentone and artwork:** hatching and dark gradients are no longer filled with stripes copied from a dot pattern that wasn't there (the tone fill now checks that its pattern reproduces the surrounding pixels). Text printed straight on artwork erases only the letters and their outline instead of the whole box, and the AI fill no longer tints black-and-white pages.
 - PDF pages smaller than the requested size were drawn unscaled in the corner of a white page. This affected Import PDF. PDF pages now scale to the requested size, at up to 300 dpi.
 - The reader refreshes a page as soon as its translation finishes. Previously only the most recently created page view was notified.
 - Hovering a control could lose its tooltip when another view disappeared.
@@ -55,6 +61,7 @@ and the project uses [Semantic Versioning](https://semver.org/).
 - Closing the editor showed page 1 although the page number said otherwise. The reader is now scrolled to the edited page once it has its size.
 
 ### Changed
+- **Lettering keeps one size across a page,** as published lettering does: balloons no longer fill up with oversized text. Text smaller than its balloon sits centred with even margins, small balloons shrink their text, and lines are spaced at 130% (projects still at the old 105% default are updated).
 - The outline is drawn outside the glyphs. New projects letter dialogue without an outline by default.
 - **Page sidebar redesign:** full-width page thumbnails as in Preview, with the current page ringed and its number in an accent capsule, and a ✓ badge on translated pages. Off-screen thumbnails are released, and the list follows the reader once scrolling settles.
 - **One colour control everywhere:** a swatch-and-hex button that opens preset and recent swatches, a hex field and the system colour panel. It replaces the stretched colour well and the truncated hex field in the inspector, the presets and the toolbar.

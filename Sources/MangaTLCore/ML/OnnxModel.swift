@@ -72,7 +72,8 @@ enum OnnxModel {
         init<T>(_ values: [T], shape: [Int], type: ONNXTensorElementDataType) throws {
             let bytes = values.count * MemoryLayout<T>.stride
             let buffer = UnsafeMutableRawPointer.allocate(byteCount: max(bytes, 1), alignment: 64)
-            values.withUnsafeBytes { buffer.copyMemory(from: $0.baseAddress!, byteCount: bytes) }
+            // Empty tensors (e.g. a decoder's KV cache at step 0) have no base address to copy from.
+            if bytes > 0 { values.withUnsafeBytes { buffer.copyMemory(from: $0.baseAddress!, byteCount: bytes) } }
             var info: OpaquePointer?
             try check(api.CreateCpuMemoryInfo(OrtArenaAllocator, OrtMemTypeDefault, &info))
             defer { api.ReleaseMemoryInfo(info) }
@@ -114,6 +115,7 @@ enum OnnxModel {
 
     static func tensor(_ values: [Float], shape: [Int]) throws -> Value { try Value(values, shape: shape, type: ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT) }
     static func tensor(_ values: [Int64], shape: [Int]) throws -> Value { try Value(values, shape: shape, type: ONNX_TENSOR_ELEMENT_DATA_TYPE_INT64) }
+    static func tensor(_ values: [Int], shape: [Int]) throws -> Value { try tensor(values.map(Int64.init), shape: shape) }
     static func floats(_ value: Value) throws -> [Float] { try value.elements(Float.self) }
     static func int64s(_ value: Value) throws -> [Int64] { try value.elements(Int64.self) }
     static func shape(_ value: Value) throws -> [Int] { value.shape }

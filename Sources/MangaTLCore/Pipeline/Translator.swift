@@ -1,19 +1,47 @@
 import Foundation
 import Translation
 
-/// On-device translation through Apple's Translation framework. One session per source
-/// language is reused for 60 s and then dropped so `translationd` can exit and free its memory.
+/// Translates a page's text to English with the project's engine. Apple Translation keeps one
+/// session per source language for 60 s and then drops it so `translationd` can exit and free its
+/// memory; the manga model opens its ONNX sessions per call, like the other model stages.
 public actor Translator {
     public static let shared = Translator()
     private static let english = Locale.Language(identifier: "en")
     private var session: (language: SourceLanguage, session: TranslationSession)?
     private var lastUse = Date.distantPast
 
-    public func translate(_ texts: [String], from language: SourceLanguage) async throws -> [String] {
+    /// `texts` are one page's blocks in reading order: engines that read the whole page use the
+    /// other lines as context. Blank texts translate to "".
+    public func translate(_ texts: [String], from language: SourceLanguage, using engine: TranslationEngine) async throws -> [String] {
         let indices = texts.indices.filter { !texts[$0].trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
         guard !indices.isEmpty else { return texts.map { _ in "" } }
+        let prepared = indices.map { Self.prepare(texts[$0], language) }
+        let translated: [String] = switch engine.supports(language) ? engine : .appleTranslation {
+        case .appleTranslation: try await appleTranslation(prepared, from: language)
+        case .mangaModel: try MangaTranslator.translate(prepared)
+        case .appleIntelligence: try await IntelligenceTranslator.translate(prepared, from: language)
+        }
+        var out = texts.map { _ in "" }
+        for (index, text) in zip(indices, translated) { out[index] = text }
+        return out
+    }
+
+    /// Why `engine` can't translate right now (shown next to it in the model menu), or nil.
+    public static func unavailableReason(_ engine: TranslationEngine) -> String? {
+        switch engine {
+        case .appleTranslation: nil
+        case .mangaModel: ModelStore.hasMangaTranslator ? nil : "Not Installed"
+        case .appleIntelligence: IntelligenceTranslator.unavailableReason
+        }
+    }
+
+    public static func isInstalled(_ language: SourceLanguage) async -> Bool {
+        await LanguageAvailability().status(from: Locale.Language(identifier: language.rawValue), to: english) == .installed
+    }
+
+    private func appleTranslation(_ texts: [String], from language: SourceLanguage) async throws -> [String] {
         let session = try await session(for: language)
-        let requests = indices.map { TranslationSession.Request(sourceText: Self.prepare(texts[$0], language), clientIdentifier: String($0)) }
+        let requests = texts.indices.map { TranslationSession.Request(sourceText: texts[$0], clientIdentifier: String($0)) }
         // TranslationSession isn't Sendable; this actor is its only user, one call at a time.
         nonisolated(unsafe) let unchecked = session
         let responses = try await unchecked.translations(from: requests)
@@ -24,10 +52,6 @@ public actor Translator {
         lastUse = Date()
         scheduleRelease()
         return out
-    }
-
-    public static func isInstalled(_ language: SourceLanguage) async -> Bool {
-        await LanguageAvailability().status(from: Locale.Language(identifier: language.rawValue), to: english) == .installed
     }
 
     private func session(for language: SourceLanguage) async throws -> TranslationSession {

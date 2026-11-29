@@ -31,6 +31,33 @@ import Testing
         #expect(layout.lines.map(\.text).joined(separator: " ") == text)
     }
 
+    /// Published lettering keeps one size across a page instead of filling each balloon.
+    @Test func balloonsOnAPageShareTheLimitSize() throws {
+        let small = CGRect(x: 0, y: 0, width: 240, height: 170), large = CGRect(x: 0, y: 0, width: 520, height: 380)
+        let limit: CGFloat = 18
+        let a = try #require(Typesetter.layout("It's all right.", in: small, shape: .ellipse, style: style(), scale: 1, limit: limit))
+        let b = try #require(Typesetter.layout(text, in: large, shape: .ellipse, style: style(), scale: 1, limit: limit))
+        #expect(a.fontSize == limit && b.fontSize == limit)
+        #expect(Typesetter.layout(text, in: large, shape: .ellipse, style: style(), scale: 1)!.fontSize > limit * 1.5,
+                "without the limit the large balloon would be filled")
+    }
+
+    @Test func textBelowTheLimitSitsCentredWithEvenMargins() throws {
+        let layout = try #require(Typesetter.layout(text, in: balloon, shape: .ellipse, style: style(), scale: 1, limit: 14))
+        let usable = Typesetter.usableBox(for: balloon, padding: style().padding)
+        #expect(layout.box.width < usable.width * 0.9 && layout.box.height < usable.height * 0.9, "a scaled-down copy of the balloon")
+        #expect(abs(layout.box.midX - usable.midX) < 0.5 && abs(layout.box.midY - usable.midY) < 0.5)
+        #expect(abs(layout.box.width / layout.box.height - usable.width / usable.height) < 0.01, "same shape as the balloon")
+        #expect(!layout.hyphenated, "plain word breaks when they fit")
+        for (line, room) in zip(layout.lines, layout.available) { #expect(line.width <= room + 0.5) }
+    }
+
+    @Test func balloonsTooSmallForTheLimitShrink() throws {
+        let tiny = CGRect(x: 0, y: 0, width: 120, height: 80)
+        let layout = try #require(Typesetter.layout(text, in: tiny, shape: .ellipse, style: style(), scale: 1, limit: 18))
+        #expect(layout.fontSize < 18 && !layout.overflow)
+    }
+
     @Test func plainWordWrapWouldSpillOutOfTheBalloon() throws {
         let layout = try #require(Typesetter.layout(text, in: balloon, shape: .ellipse, style: style(), scale: 1))
         // The old behaviour: greedy wrap across the full box width at the same size.

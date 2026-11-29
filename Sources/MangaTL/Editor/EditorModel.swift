@@ -338,13 +338,26 @@ final class EditorModel {
         selection = []
     }
 
-    func retranslateSelected() {
-        let blocks = selectedBlocks.filter { !$0.sourceText.isEmpty }
-        guard !blocks.isEmpty else { return }
-        run("Translating…") { [project] in
-            let texts = try await Translator.shared.translate(blocks.map(\.sourceText), from: self.language)
+    /// Whether any box has text read from the page (so ⌘T can translate it again here).
+    var hasSourceText: Bool { doc.blocks.contains { !$0.sourceText.isEmpty } }
+
+    /// Translates the selected boxes again with `engine`, or the project's model.
+    func retranslateSelected(using engine: TranslationEngine? = nil) {
+        retranslate(selectedBlocks, using: engine)
+    }
+
+    /// Translates `targets` (default: every box) again as one undo step; clean-up and layers stay.
+    func retranslate(_ targets: [TextBlock]? = nil, using engine: TranslationEngine? = nil) {
+        let selected = (targets ?? doc.blocks).filter { !$0.sourceText.isEmpty }
+        guard !selected.isEmpty else { return }
+        let engine = engine ?? project.settings.engine
+        // Engines that read the whole page get every box as context; only the selected ones change.
+        let blocks = engine.readsWholePage ? doc.blocks.filter { !$0.sourceText.isEmpty } : selected
+        let ids = Set(selected.map(\.id))
+        run("Translating…") {
+            let texts = try await Translator.shared.translate(blocks.map(\.sourceText), from: self.language, using: engine)
             try Task.checkCancellation()   // stopped: leave the page as it is
-            let byID = Dictionary(uniqueKeysWithValues: zip(blocks.map(\.id), texts))
+            let byID = Dictionary(uniqueKeysWithValues: zip(blocks.map(\.id), texts).filter { ids.contains($0.0) })
             self.change("Translate") { doc in
                 for i in doc.blocks.indices { if let t = byID[doc.blocks[i].id] { doc.blocks[i].translation = t } }
             }
@@ -359,7 +372,7 @@ final class EditorModel {
             try Task.checkCancellation()   // stopped: leave the page as it is
             self.updateSelected("Read Text") { $0.sourceText = text }
             if !text.isEmpty {
-                let translated = try await Translator.shared.translate([text], from: self.language).first ?? ""
+                let translated = try await Translator.shared.translate([text], from: self.language, using: project.settings.engine).first ?? ""
                 try Task.checkCancellation()   // stopped: leave the page as it is
                 self.updateSelected("Translate") { $0.translation = translated }
             }
@@ -412,11 +425,11 @@ final class EditorModel {
             .intersection(bounds)
         let composite = compositeBuffer(window)
         let local = rect.offsetBy(dx: -window.minX, dy: -window.minY)
-        let language = self.language
+        let language = self.language, engine = project.settings.engine
         run("Reading Selection…") { [page] in
             let source = try await PagePipeline.shared.reread(page, rect: rect, language: language)
                 .trimmingCharacters(in: .whitespacesAndNewlines)
-            let translation = source.isEmpty ? "" : try await Translator.shared.translate([source], from: language).first ?? ""
+            let translation = source.isEmpty ? "" : try await Translator.shared.translate([source], from: language, using: engine).first ?? ""
             let erased = try await PagePipeline.shared.erase(composite, rect: local, area: area)
             try Task.checkCancellation()   // stopped: leave the page as it is
             self.applyLasso(rect: rect, erased: erased, source: source, translation: translation)
@@ -452,6 +465,7 @@ final class EditorModel {
                               sourceText: source, translation: translation)
         let role = PagePipeline.guessRole(source: source, translation: translation, inBubble: true)
         block.role = role == .dialogue ? nil : role
+        if PagePipeline.isDark(behind: rect, page: page, patch: erased, origin: rect.origin) { block.onDark = true }
         change("Add Text") { $0.blocks.append(block) }
         undo.setActionName("Lasso Text")
         undo.endUndoGrouping()

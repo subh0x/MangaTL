@@ -49,6 +49,7 @@ struct LanguageDetectorPageTests {
         let source = try ProjectSource(folder: folder)
         var settings = ProjectSettings(language: .korean)
         settings.autoLanguage = true
+        settings.translator = .appleTranslation   // the stages' budget, not the manga model's
         let found = LockedBox<SourceLanguage?>(nil)
         let baseline = MemoryFootprint.megabytes()
         let (doc, peak) = try await PipelineTests.peakFootprint {

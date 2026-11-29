@@ -61,7 +61,10 @@ public enum PageRenderer {
 
     /// How `drawText` lays the block out (also used by the typeset check).
     public static func textLayout(_ block: TextBlock, style: TextStyle, pageSize: CGSize, scale: CGFloat) -> Typesetter.Layout? {
-        Typesetter.layout(block.translation, in: flippedFrame(block, pageSize: pageSize), shape: block.shape, style: style, scale: scale)
+        // Measured against the page's height; a long strip or a spread counts as a normal page.
+        let page = min(pageSize.height, pageSize.width * 1.5)
+        return Typesetter.layout(block.translation, in: flippedFrame(block, pageSize: pageSize), shape: block.shape, style: style,
+                                 scale: scale, limit: CGFloat(style.maxSize) * page)
     }
 
     /// Draws one block into a bottom-left-origin context the size of the page.

@@ -64,6 +64,9 @@ tools/.venv/bin/python tools/export_models.py
 
 The models are installed into `~/Library/Application Support/MangaTL/models`.
 
+Optional: add `--with-manga-translator` to also fetch a manga-tuned Japanese → English model (~450 MB),
+then pick it in **Translate › Translation Model**.
+
 ### 5. Build the app and move it to Applications
 
 ```bash
